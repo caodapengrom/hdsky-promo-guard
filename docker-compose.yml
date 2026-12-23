@@ -1,0 +1,31 @@
+services:
+  hdsky-promo-guard:
+    image: python:3.11-slim
+    container_name: hdsky_promo_guard
+    restart: always
+    command: ["python3", "/app/hdsky_promo_guard.py"]
+    environment:
+      TR_URL: ${TR_URL:-http://192.168.1.100:9091/transmission/rpc}
+      TR_USER: ${TR_USER}
+      TR_PASS: ${TR_PASS}
+      HD_COOKIE: ${HD_COOKIE}
+      HD_UID: ${HD_UID:-100661}
+      WX_URL: ${WX_URL:-http://192.168.1.100:5007/wechat}
+      QYWX_SECRET_KEY: ${QYWX_SECRET_KEY}
+      INTERVAL: ${INTERVAL:-600}
+      WARN_MINUTES: ${WARN_MINUTES:-10}
+      AUTO_DELETE: ${AUTO_DELETE:-0}
+      ALERT_REPEAT: ${ALERT_REPEAT:-7200}
+      REPORT_INTERVAL_HOURS: ${REPORT_INTERVAL_HOURS:-2}
+      TZ_OFFSET_HOURS: ${TZ_OFFSET_HOURS:-8}
+      CONFIG_FILE: /app/conf/guard.conf
+      STATE_DIR: /app/state
+    volumes:
+      - ./hdsky_promo_guard.py:/app/hdsky_promo_guard.py:ro
+      - ./conf:/app/conf:ro
+      - ./state:/app/state:rw
+    logging:
+      driver: json-file
+      options:
+        max-size: "100m"
+        max-file: "5"

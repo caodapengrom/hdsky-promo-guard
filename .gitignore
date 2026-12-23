@@ -1,0 +1,7 @@
+.env
+guard.conf
+conf/guard.conf
+state/
+*.bak*
+__pycache__/
+*.pyc
