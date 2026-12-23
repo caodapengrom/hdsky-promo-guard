@@ -7,7 +7,7 @@
 不需要克隆仓库，不需要 SSH，不需要单独下载脚本，也不需要发布或拉取自建镜像。
 
 1. 在 NAS 的 Docker 管理中新建 **Compose 项目**，项目目录任选一个空文件夹，项目名称填 `hdsky-promo-guard`。
-2. 把下面这段内容粘贴到 compose 编辑器，把**六处** `改成...` 替换成你自己的实际值（TR 地址与通知地址中的 IP 请填 NAS 的局域网 IP，不要填 `127.0.0.1`）：
+2. 把下面这段内容粘贴到 compose 编辑器，把**七处** `改成...` 替换成你自己的实际值（TR 地址与通知地址中的 IP 请填 NAS 的局域网 IP，不要填 `127.0.0.1`）：
 
 ```yaml
 services:
@@ -67,7 +67,8 @@ docker compose up -d --build
 - 促销信息按种子哈希缓存绝对到期时间；缓存有效期内只用倒计时推算，不重复访问 HDSky。
 - 每 `REPORT_INTERVAL_HOURS` 小时推送一次未完成下载种子的剩余免费时间与到期时间。
 - 异常分类告警：Cookie 失效、访问受限、站点维护、网络异常、HTTP 异常、页面解析为空、TR 接口异常；同类异常在 `ALERT_REPEAT` 秒内最多提醒一次，恢复后发送恢复通知。
-- 可选的自动删种：免费剩余不足 `WARN_MINUTES` 分钟且进度低于 100% 时移除 TR 种子。
+- 可选的自动删种：免费剩余不足 `WARN_MINUTES` 分钟且进度低于 100% 时移除 TR 种子，并同时删除本地下载文件。
+- 每日站点流量统计：跨过北京时间 0 点的第一轮读取一次个人页累计上传量与下载量并存档（每天仅访问个人页一次），到 `DAILY_STATS_HOUR` 点推送前一个自然日的新增上传量与新增下载量。
 
 ## 参数说明
 
@@ -88,7 +89,7 @@ docker compose up -d --build
 | `CONFIG_FILE` | `/app/conf/guard.conf` | 可选运行时配置文件路径 |
 | `STATE_DIR` | `/app/state` | 缓存与状态目录 |
 
-如需运行时调参，可把 `guard.example.conf` 复制为项目目录 `conf/guard.conf`，支持 `REPORT_INTERVAL_HOURS`、`REPORT_WHEN_IDLE`、`CACHE_MAX_AGE_MINUTES`、`NEGATIVE_MAX_AGE_MINUTES`、`AUTO_DELETE`。修改后脚本在下一轮检查时自动读取，无需重启容器。
+如需运行时调参，可把 `guard.example.conf` 复制为项目目录 `conf/guard.conf`，支持 `REPORT_INTERVAL_HOURS`、`REPORT_WHEN_IDLE`、`CACHE_MAX_AGE_MINUTES`、`NEGATIVE_MAX_AGE_MINUTES`、`AUTO_DELETE`、`DAILY_STATS`、`DAILY_STATS_HOUR`。修改后脚本在下一轮检查时自动读取，无需重启容器。
 
 ## 风险提示
 
