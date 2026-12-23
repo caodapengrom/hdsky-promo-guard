@@ -18,6 +18,9 @@ Three behaviours are implemented on top of the original guard:
    value instead of querying the site again.
 3. Periodic report. Every REPORT_INTERVAL_HOURS the script pushes a summary
    of the remaining free time of every downloading torrent.
+4. Daily site traffic stats. Around midnight the script takes one snapshot of
+   the account's uploaded/downloaded totals on userdetails.php, and pushes the
+   previous natural day's increment at DAILY_STATS_HOUR.
 
 The guard also reports abnormal states: expired HDSky cookie, access
 restriction, site fetch failure, unparsable listing and Transmission errors.
@@ -63,6 +66,12 @@ REPORT_INTERVAL_HOURS = float(os.environ.get("REPORT_INTERVAL_HOURS", "2"))
 REPORT_WHEN_IDLE = os.environ.get("REPORT_WHEN_IDLE", "1") == "1"
 CACHE_MAX_AGE_MINUTES = int(os.environ.get("CACHE_MAX_AGE_MINUTES", "360"))
 NEGATIVE_MAX_AGE_MINUTES = int(os.environ.get("NEGATIVE_MAX_AGE_MINUTES", "60"))
+DAILY_STATS = os.environ.get("DAILY_STATS", "1") == "1"
+DAILY_STATS_HOUR = int(os.environ.get("DAILY_STATS_HOUR", "9"))
+TRAFFIC_UNITS = {
+    "B": 1.0, "KB": 1024.0, "MB": 1024.0 ** 2,
+    "GB": 1024.0 ** 3, "TB": 1024.0 ** 4, "PB": 1024.0 ** 5,
+}
 
 COOKIE_MARKERS = (
     "该页面必须在登录后才能访问",
@@ -140,7 +149,7 @@ def read_config_file():
 def apply_config():
     """Re-read the config file so changes take effect without a restart."""
     global REPORT_INTERVAL_HOURS, REPORT_WHEN_IDLE, CACHE_MAX_AGE_MINUTES
-    global NEGATIVE_MAX_AGE_MINUTES, AUTO_DELETE
+    global NEGATIVE_MAX_AGE_MINUTES, AUTO_DELETE, DAILY_STATS, DAILY_STATS_HOUR
     conf = read_config_file()
     if "REPORT_INTERVAL_HOURS" in conf:
         try:
@@ -161,15 +170,30 @@ def apply_config():
             log("CONFIG_INVALID NEGATIVE_MAX_AGE_MINUTES")
     if "AUTO_DELETE" in conf:
         AUTO_DELETE = conf["AUTO_DELETE"].lower() in ("1", "true", "yes", "on")
+    if "DAILY_STATS" in conf:
+        DAILY_STATS = conf["DAILY_STATS"].lower() in ("1", "true", "yes", "on")
+    if "DAILY_STATS_HOUR" in conf:
+        try:
+            hour = int(conf["DAILY_STATS_HOUR"])
+            if 0 <= hour <= 23:
+                DAILY_STATS_HOUR = hour
+            else:
+                log("CONFIG_INVALID DAILY_STATS_HOUR=%s" % conf["DAILY_STATS_HOUR"][:40])
+        except ValueError:
+            log("CONFIG_INVALID DAILY_STATS_HOUR=%s" % conf["DAILY_STATS_HOUR"][:40])
     effective = {
         "REPORT_INTERVAL_HOURS": REPORT_INTERVAL_HOURS,
         "REPORT_WHEN_IDLE": REPORT_WHEN_IDLE,
         "CACHE_MAX_AGE_MINUTES": CACHE_MAX_AGE_MINUTES,
         "NEGATIVE_MAX_AGE_MINUTES": NEGATIVE_MAX_AGE_MINUTES,
         "AUTO_DELETE": AUTO_DELETE,
+        "DAILY_STATS": DAILY_STATS,
+        "DAILY_STATS_HOUR": DAILY_STATS_HOUR,
     }
-    log("CONFIG report_every=%.2fh idle_report=%s cache_max_age=%dmin auto_delete=%s delete_local_data=True"
-        % (REPORT_INTERVAL_HOURS, REPORT_WHEN_IDLE, CACHE_MAX_AGE_MINUTES, AUTO_DELETE))
+    log("CONFIG report_every=%.2fh idle_report=%s cache_max_age=%dmin auto_delete=%s "
+        "daily_stats=%s daily_stats_hour=%d delete_local_data=True"
+        % (REPORT_INTERVAL_HOURS, REPORT_WHEN_IDLE, CACHE_MAX_AGE_MINUTES, AUTO_DELETE,
+           DAILY_STATS, DAILY_STATS_HOUR))
     return effective
 
 
@@ -183,12 +207,14 @@ def config_mtime():
 def describe_config(effective):
     return (
         "汇报周期：每 %.1f 小时\n空闲时是否汇报：%s\n促销缓存有效期：%d 分钟\n无促销缓存有效期：%d 分钟\n"
-        "自动删种：%s（同时删除本地下载文件）"
+        "自动删种：%s（同时删除本地下载文件）\n每日站点流量统计：%s（0 点快照，%d 点推送）"
         % (effective.get("REPORT_INTERVAL_HOURS", REPORT_INTERVAL_HOURS),
            "是" if effective.get("REPORT_WHEN_IDLE", REPORT_WHEN_IDLE) else "否",
            effective.get("CACHE_MAX_AGE_MINUTES", CACHE_MAX_AGE_MINUTES),
            effective.get("NEGATIVE_MAX_AGE_MINUTES", NEGATIVE_MAX_AGE_MINUTES),
-           "是" if effective.get("AUTO_DELETE", AUTO_DELETE) else "否")
+           "是" if effective.get("AUTO_DELETE", AUTO_DELETE) else "否",
+           "是" if effective.get("DAILY_STATS", DAILY_STATS) else "否",
+           effective.get("DAILY_STATS_HOUR", DAILY_STATS_HOUR))
     )
 
 
@@ -611,6 +637,107 @@ def save_runtime_state(rows):
     })
 
 
+# --- daily site traffic stats ---------------------------------------------
+
+def parse_traffic(page):
+    """Read cumulative and monthly upload/download totals from userdetails.php."""
+    text = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", page)))
+
+    def pick(label):
+        pattern = re.escape(label)
+        if "本月" not in label:
+            pattern += r"(?!\s*\()"
+        m = re.search(pattern + r"\s*[:：]\s*([\d,]+(?:\.\d+)?)\s*(TB|GB|MB|KB|B)\b",
+                      text, re.I)
+        if not m:
+            return None
+        val = float(m.group(1).replace(",", ""))
+        return val * TRAFFIC_UNITS[m.group(2).upper()] / (1024.0 ** 3)
+
+    stats = {
+        "total_up": pick("上传量"),
+        "total_down": pick("下载量"),
+        "month_up": pick("上传量(本月)"),
+        "month_down": pick("下载量(本月)"),
+    }
+    if any(v is None for v in stats.values()):
+        raise HdSkyError("parse_failed", "个人页流量字段解析失败")
+    return stats
+
+
+def daily_stats_step():
+    """Take one midnight snapshot and push the previous day's delta at 9am."""
+    if not DAILY_STATS:
+        return
+    now = datetime.datetime.now(TZ)
+    today = now.strftime("%Y-%m-%d")
+    month_key = today[:7]
+    state = load_json_state("daily_stats.json", {})
+    prev = state.get("last_snapshot")
+    last_date = state.get("last_snapshot_date") or ""
+    last_report_date = state.get("last_report_date") or ""
+
+    if last_date != today:
+        try:
+            page = hd_get("/userdetails.php?id=" + HD_UID)
+            traffic = parse_traffic(page)
+        except HdSkyError as exc:
+            hd_alert(exc, "/userdetails.php?id=" + HD_UID)
+            return
+        except Exception as exc:
+            hd_alert(HdSkyError("network_error", "%s %s" % (type(exc).__name__, str(exc)[:120])),
+                     "/userdetails.php?id=" + HD_UID)
+            return
+        snap = {
+            "date": today, "month": month_key, "at": now_text(),
+            "total_up": traffic["total_up"], "total_down": traffic["total_down"],
+            "month_up": traffic["month_up"], "month_down": traffic["month_down"],
+        }
+        yesterday = (datetime.date.fromisoformat(today) - datetime.timedelta(days=1)).isoformat()
+        basis = "本月流量差值，精度 0.01 GB"
+        if prev and prev.get("month") == month_key:
+            up = snap["month_up"] - prev["month_up"]
+            down = snap["month_down"] - prev["month_down"]
+        elif prev:
+            up = snap["total_up"] - prev["total_up"]
+            down = snap["total_down"] - prev["total_down"]
+            basis = "累计流量差值（跨月），精度 1 GB"
+        else:
+            up = down = None
+            basis = "首次建立快照，暂无日增量"
+        basis += "；快照时间 %s" % now.strftime("%H:%M")
+        if up is not None and down is not None and (up < -0.05 or down < -0.05):
+            up = down = None
+            basis = "站点数值回调，未生成增量；快照时间 %s" % now.strftime("%H:%M")
+        if up is not None and down is not None:
+            state["pending"] = {
+                "date": yesterday, "up": max(0.0, up), "down": max(0.0, down),
+                "basis": basis, "at": now_text(),
+            }
+        state["last_snapshot"] = snap
+        state["last_snapshot_date"] = today
+        save_json_state("daily_stats.json", state)
+        log("DAILY_SNAPSHOT date=%s up=%.2fGB down=%.2fGB at=%s"
+            % (today, snap["total_up"], snap["total_down"], now_text()))
+
+    pending = state.get("pending")
+    if pending and now.hour >= DAILY_STATS_HOUR and last_report_date != pending.get("date"):
+        day = pending.get("date", "")
+        if pending.get("up") is None:
+            content = ("统计日期：%s\n新增上传量：数据异常，未生成增量\n新增下载量：数据异常，未生成增量\n"
+                       "口径：%s\n记录时间：%s"
+                       % (day, pending.get("basis", ""), pending.get("at", "")))
+        else:
+            content = ("统计日期：%s（0 点至 0 点）\n新增上传量：%.2f GB\n新增下载量：%.2f GB\n"
+                       "口径：%s\n记录时间：%s"
+                       % (day, pending["up"], pending["down"],
+                          pending.get("basis", ""), pending.get("at", "")))
+        ok = notify("HDSky 每日站点流量统计", content)
+        state["last_report_date"] = day
+        save_json_state("daily_stats.json", state)
+        log("DAILY_REPORT date=%s sent=%s" % (day, ok))
+
+
 # --- main cycle -----------------------------------------------------------
 
 def collect_downloads():
@@ -807,6 +934,10 @@ def main():
                     "HDSky 监控参数已更新",
                     "%s\n生效时间：%s" % (describe_config(new_effective), now_text()),
                 )
+            try:
+                daily_stats_step()
+            except Exception as exc:
+                log("DAILY_STATS_ERROR: %s %s" % (type(exc).__name__, str(exc)[:160]))
             try:
                 run_once(first_run=first)
             except Exception as exc:
