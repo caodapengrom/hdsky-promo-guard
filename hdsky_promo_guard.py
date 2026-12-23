@@ -39,10 +39,10 @@ import urllib.request
 TR_URL = os.environ.get("TR_URL", "http://127.0.0.1:9091/transmission/rpc")
 TR_USER = os.environ.get("TR_USER", "")
 TR_PASS = os.environ.get("TR_PASS", "")
-WX_URL = os.environ.get("WX_URL", "http://192.168.1.64:5007/wechat")
+WX_URL = os.environ.get("WX_URL", "http://192.168.1.100:5007/wechat")
 WX_KEY = os.environ.get("QYWX_SECRET_KEY", "")
 HD_COOKIE = os.environ.get("HD_COOKIE", "")
-HD_UID = os.environ.get("HD_UID", "100661")
+HD_UID = os.environ.get("HD_UID", "100000")
 INTERVAL = int(os.environ.get("INTERVAL", "600"))
 WARN_MINUTES = int(os.environ.get("WARN_MINUTES", "10"))
 AUTO_DELETE = os.environ.get("AUTO_DELETE", "0") == "1"
